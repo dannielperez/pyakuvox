@@ -1,7 +1,8 @@
 """Preparation of firmware-verified Open Relay via HTTP features.
 
 Field names and Base64 encoding of both credentials were verified in the S535
-535.30.10.282 web application. This does not validate a physical opening.
+535.30.10.282 web application. Firmware 535.30.10.236 supports verified
+readback of an existing configuration only. Neither proves physical opening.
 """
 
 from __future__ import annotations
@@ -106,7 +107,14 @@ async def configure_http_door(
                 info = await client.get_device_info()
                 if (
                     info.identity.model.upper() != model.upper()
-                    or info.firmware_version != firmware
+                    or (
+                        info.firmware_version != firmware
+                        and not (
+                            model.upper() == "S535"
+                            and info.firmware_version == "535.30.10.236"
+                            and not apply
+                        )
+                    )
                 ):
                     raise DeviceError("HTTP-door device model or firmware is unverified")
                 if {relay.number for relay in await client.get_relay_status()} != available:
@@ -198,7 +206,7 @@ async def open_http_door(
                 follow_redirects=False,
             )
             # Do not mistake a login page or arbitrary HTTP 200 for an ack.
-            # Captured on both verified firmware versions with physical gate evidence.
+            # Accept only the captured explicit acknowledgement.
             payload = json.loads(response.text) if len(response.text) <= 256 else None
             acknowledged = (
                 isinstance(payload, dict)

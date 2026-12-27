@@ -130,7 +130,8 @@ async def test_insecure_transport_does_not_connect(clients, change):
         '{"retcode":1,"message":"OK"}',
     ],
 )
-async def test_http_command_is_single_and_requires_explicit_ack(clients, reply):
+@pytest.mark.parametrize("firmware", ["535.30.10.236", "535.30.10.282"])
+async def test_http_command_is_single_and_requires_explicit_ack(clients, reply, firmware):
     from pyakuvox.http_door import BASE, open_http_door
 
     settings, local, web, after = clients
@@ -138,6 +139,7 @@ async def test_http_command_is_single_and_requires_explicit_ack(clients, reply):
         after,
         {BASE + "RelayADelay": "5", BASE + "RelayAMode": "0", BASE + "TriggerDelayA": "0"},
     ]
+    local.get_device_info.return_value.firmware_version = firmware
     local._client.get.return_value = SimpleNamespace(status_code=200, text=reply)
     if reply == '{"retcode":0, "message":"OK"}':
         result = await open_http_door(settings, model="S535", relay_number=1, pulse_seconds=5)
@@ -354,3 +356,24 @@ async def test_s539_unverified_output_never_actuates(clients):
     with pytest.raises(ValueError):
         await open_http_door(settings, model="S539", relay_number=2, pulse_seconds=5)
     local._client.get.assert_not_called()
+
+
+async def test_s535_existing_relay_profile_requires_exact_readback(clients):
+    settings, local, web, after = clients
+    local.get_device_info.return_value.firmware_version = "535.30.10.236"
+    web._config_get.side_effect = [after, after | {FIELDS[3]: "********"}]
+    for verified in (True, False):
+        result = await configure_http_door(settings, model="S535", relay_numbers=(1,))
+        assert result["verified"] is verified
+        assert not result["opening_verified"]
+    web._config_set.assert_not_called()
+    local._client.get.assert_not_called()
+
+
+async def test_s535_readback_profile_cannot_provision(clients):
+    settings, local, web, _ = clients
+    local.get_device_info.return_value.firmware_version = "535.30.10.236"
+    with pytest.raises(DeviceError, match="firmware"):
+        await configure_http_door(settings, model="S535", relay_numbers=(1,), apply=True)
+    web.login.assert_not_called()
+    web._config_set.assert_not_called()
