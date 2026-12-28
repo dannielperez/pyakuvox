@@ -16,11 +16,48 @@ if TYPE_CHECKING:
     from pyakuvox.config import LocalSettings
 
 
-def _summary(config: Any) -> dict[str, Any]:
+# This FCGI form accepts cPassword on submit but omits hcPassword on reads.
+# Keep both the inventory and the panel-reported model in scope: an arbitrary
+# partial response from another firmware is not a write-only password form.
+_X916_FORM = {
+    "hcEnable",
+    "hcAuthMode",
+    "hcUserName",
+    "hcDoorSettingTheme",
+    "hcProductModelEx",
+    *(f"hcIP_{i:02d}" for i in range(1, 6)),
+}
+
+
+def _write_only_form(config: Any, model: str) -> bool:
+    fields = config.raw_fields
+    reviewed = model.strip().upper()
+    observed = fields.get("hcProductModelEx", "").strip().upper()
+    return (
+        reviewed in {"X916", "X916S"}
+        and (observed == reviewed or (reviewed == "X916" and observed == "X916S"))
+        and "hcPassword" not in fields
+        and _X916_FORM.issubset(fields)
+        and fields["hcEnable"] == ("1" if config.enabled else "0")
+        and fields["hcAuthMode"] == str(config.auth_mode.value)
+        and fields["hcUserName"] == config.username
+    )
+
+
+def _validate_api_page(config: Any, *, model: str, required: set[str]) -> bool:
+    """Identify a supported form before trusting the SDK's parsed defaults."""
+    if required.issubset(config.raw_fields):
+        return False
+    if _write_only_form(config, model):
+        return True
+    raise DeviceError("API configuration fields unavailable; no write attempted")
+
+
+def _summary(config: Any, *, write_only: bool) -> dict[str, Any]:
     return {
         "enabled": config.enabled,
         "auth_mode": config.auth_mode.name.lower(),
-        "password_set": config.password_set,
+        "password_set": None if write_only else config.password_set,
     }
 
 
@@ -86,10 +123,9 @@ async def configure_web_relay_access(
             async with web:
                 await web.login(settings.username, settings.password.get_secret_value())
                 before = await web.get_http_api_config()
-                if not required.issubset(before.raw_fields):
-                    raise DeviceError("API configuration fields unavailable; no write attempted")
+                write_only = _validate_api_page(before, model=model, required=required)
                 result = {
-                    "before": _summary(before),
+                    "before": _summary(before, write_only=write_only),
                     "desired": {
                         "enabled": True,
                         "auth_mode": "digest",
@@ -109,6 +145,10 @@ async def configure_web_relay_access(
                     else:
                         result.update(verified=True, verdict="already_configured")
                         return result
+                if write_only and before.username and before.username != settings.username:
+                    raise DeviceError(
+                        "API account differs from the saved account; no write attempted"
+                    )
                 if not apply:
                     return result
                 write_started = True
@@ -118,11 +158,21 @@ async def configure_web_relay_access(
                     username=settings.username,
                     password=settings.password.get_secret_value(),
                 )
+                if write_only and (
+                    not _write_only_form(after, model)
+                    or before.raw_fields["hcProductModelEx"] != after.raw_fields["hcProductModelEx"]
+                    or after.username != settings.username
+                    or after.whitelist_ips != before.whitelist_ips
+                ):
+                    raise DeviceError("Write-only API form did not verify")
                 if not after.enabled or after.auth_mode != FirmwareAuthMode.DIGEST:
                     raise DeviceError("Digest API configuration did not verify")
                 result["available_relays"] = await verify()
                 result.update(
-                    applied=True, verified=True, verdict="configured", after=_summary(after)
+                    applied=True,
+                    verified=True,
+                    verdict="configured",
+                    after=_summary(after, write_only=write_only),
                 )
                 return result
     except Exception as exc:
