@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed — X916 authenticated API preparation
+
+- Recognize the reviewed X916 FCGI page that never echoes the API password.
+  A missing password readout is reported as unknown. Unknown page shapes,
+  competing accounts and incomplete status evidence still fail closed.
+- Verify a single Digest change using configuration readback, device identity
+  and the selected relay numbers. No output is actuated by provisioning.
+
 ### Added — guarded video plan application
 - `video.apply_video_plan` writes a reviewed plan's exact codec / two-way changes once and verifies by readback. It refuses without sending when the hardware contract is unvalidated, the client retries, the panel is not idle, or identity, protected settings or any planned `before` value changed. No reboot, no automatic restore; unknown outcomes raise `AmbiguousMutationError`.
 - Rollback is the same call with a `plan_video_rollback` result.
